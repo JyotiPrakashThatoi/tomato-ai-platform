@@ -103,7 +103,7 @@ Local 50-stream benchmark (`bench_50_streams.py`, Windows 1-worker dev run, `50/
 4. Start the full stack:
    ```bash
    cd deploy
-   docker compose up -d --build
+   sudo docker compose --env-file ../.env up -d --build
    ```
 5. Verify live URL:
    - Dashboard: `https://tomato-ai.duckdns.org/`

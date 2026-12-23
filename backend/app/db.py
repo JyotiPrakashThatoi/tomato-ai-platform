@@ -52,11 +52,16 @@ class PostgresStore(BaseStore):
         await register_vector(conn)
 
     async def init(self) -> None:
-        # Create pool first without vector codec in case extension isn't created yet
+        # Create pool first without vector codec in case extension isn't created yet.
+        # Use a PostgreSQL advisory lock so concurrent workers/containers never race on DDL or seeding.
         tmp_pool = await asyncpg.create_pool(self.database_url, min_size=1, max_size=4)
         schema_sql = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
         async with tmp_pool.acquire() as conn:
-            await conn.execute(schema_sql)
+            await conn.execute("SELECT pg_advisory_lock(987654321)")
+            try:
+                await conn.execute(schema_sql)
+            finally:
+                await conn.execute("SELECT pg_advisory_unlock(987654321)")
         await tmp_pool.close()
 
         self.pool = await asyncpg.create_pool(
@@ -65,7 +70,12 @@ class PostgresStore(BaseStore):
             max_size=20,
             init=self._init_conn,
         )
-        await self._seed_defaults()
+        async with self.pool.acquire() as conn:
+            await conn.execute("SELECT pg_advisory_lock(987654322)")
+            try:
+                await self._seed_defaults()
+            finally:
+                await conn.execute("SELECT pg_advisory_unlock(987654322)")
 
     async def close(self) -> None:
         if self.pool:
@@ -154,7 +164,7 @@ class PostgresStore(BaseStore):
             "5. Never repeat personal phone numbers, Aadhaar, or PAN in your reply. Be concise."
         )
         await conn.execute(
-            "INSERT INTO prompts (slug, description, active_version) VALUES ($1, $2, 1)",
+            "INSERT INTO prompts (slug, description, active_version) VALUES ($1, $2, 1) ON CONFLICT (slug) DO NOTHING",
             "refund_agent_system",
             "System prompt for Tomato Refund-Resolution Agent",
         )
@@ -163,6 +173,7 @@ class PostgresStore(BaseStore):
                 """
                 INSERT INTO prompt_versions (id, slug, version, template, variables)
                 VALUES ($1, $2, $3, $4, $5::jsonb)
+                ON CONFLICT (slug, version) DO NOTHING
                 """,
                 uuid.uuid4(),
                 "refund_agent_system",
@@ -200,6 +211,7 @@ class PostgresStore(BaseStore):
             """
             INSERT INTO eval_datasets (id, name, description, cases)
             VALUES ($1, $2, $3, $4::jsonb)
+            ON CONFLICT (name) DO NOTHING
             """,
             uuid.uuid4(),
             "refund-eval-v1",
@@ -221,6 +233,7 @@ class PostgresStore(BaseStore):
                 """
                 INSERT INTO orders (order_id, customer_name, customer_phone, item_summary, amount_inr, status, delivered_at, issue_reported, eligible_for_refund)
                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+                ON CONFLICT (order_id) DO NOTHING
                 """,
                 *o,
             )
