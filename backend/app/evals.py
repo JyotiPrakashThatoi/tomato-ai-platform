@@ -1,13 +1,46 @@
 from __future__ import annotations
 
+import json
 import time
+import uuid
 from typing import Any
 
+from app.agent import REFUND_AGENT_TOOLS, execute_refund_tool
 from app.config import Settings, compute_cost_inr
 from app.guardrails import validate_json_schema
 from app.prompts import render_prompt_template
 from app.providers import ProviderError
 from app.router import GatewayRouter, build_candidate_chain
+
+
+class _EvalOrderSandbox:
+    """Read-only proxy over store orders so eval runs execute tools without mutating live DB state."""
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._overrides: dict[str, dict[str, Any]] = {}
+
+    async def get_order(self, order_id: str) -> dict[str, Any] | None:
+        oid = order_id.upper()
+        if oid in self._overrides:
+            return dict(self._overrides[oid])
+        return await self._store.get_order(oid)
+
+    async def update_order_status(self, order_id: str, status: str, eligible: bool) -> None:
+        cur = await self.get_order(order_id)
+        if cur:
+            cur["status"] = status
+            cur["eligible_for_refund"] = eligible
+            self._overrides[order_id.upper()] = cur
+
+    async def create_refund_ticket(self, order_id: str, action: str, refund_amount_inr: float, reason: str) -> dict[str, Any]:
+        return {
+            "id": str(uuid.uuid4()),
+            "order_id": order_id.upper(),
+            "action": action,
+            "refund_amount_inr": refund_amount_inr,
+            "reason": reason,
+        }
 
 
 async def execute_eval_run(
@@ -62,6 +95,10 @@ async def execute_eval_run(
                     {"role": "user", "content": case["input"]},
                 ]
                 body: dict[str, Any] = {"model": model_name, "messages": messages, "temperature": 0.0}
+                use_refund_tools = prompt_slug == "refund_agent_system"
+                if use_refund_tools:
+                    body["tools"] = REFUND_AGENT_TOOLS
+                    body["tool_choice"] = "auto"
                 if case.get("json_schema"):
                     body["response_format"] = {
                         "type": "json_schema",
@@ -74,21 +111,46 @@ async def execute_eval_run(
                 output_text = ""
                 cost = 0.0
                 err_msg = None
+                sandbox = _EvalOrderSandbox(store)
                 try:
-                    resp, chosen, _, _ = await router.execute_non_stream(candidates, body, set())
-                    output_text = (
-                        resp.get("choices", [{}])[0].get("message", {}).get("content") or ""
-                    )
-                    usage = resp.get("usage") or {}
-                    cost = compute_cost_inr(
-                        chosen.model,
-                        int(usage.get("prompt_tokens", 0)),
-                        int(usage.get("completion_tokens", 0)),
-                    )
+                    for _ in range(4):
+                        resp, chosen, _, _ = await router.execute_non_stream(candidates, body, set())
+                        usage = resp.get("usage") or {}
+                        cost += compute_cost_inr(
+                            chosen.model,
+                            int(usage.get("prompt_tokens", 0)),
+                            int(usage.get("completion_tokens", 0)),
+                        )
+                        msg = resp.get("choices", [{}])[0].get("message", {})
+                        tcalls = msg.get("tool_calls") or []
+                        if not tcalls or not use_refund_tools:
+                            output_text = msg.get("content") or ""
+                            break
+                        messages.append(
+                            {"role": "assistant", "content": msg.get("content"), "tool_calls": tcalls}
+                        )
+                        for tc in tcalls:
+                            fn = tc.get("function", {})
+                            fname = fn.get("name", "")
+                            raw_args = fn.get("arguments", "{}")
+                            try:
+                                pargs = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                            except json.JSONDecodeError:
+                                pargs = {}
+                            tout = await execute_refund_tool(sandbox, fname, pargs)
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": tc.get("id", f"call_{fname}"),
+                                    "name": fname,
+                                    "content": json.dumps(tout),
+                                }
+                            )
                     passed = _score_case(output_text, case)
                 except ProviderError as exc:
                     err_msg = exc.message
                 lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                cost = round(cost, 6)
 
                 b["total_cases"] += 1
                 if passed:
