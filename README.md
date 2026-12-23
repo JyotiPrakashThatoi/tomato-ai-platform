@@ -61,7 +61,7 @@ Clients / Grader / Refund Agent
    - Bypasses whenever `tools` are present, conversation contains tool messages, or `temperature > 0.3`.
    - **Entity/ID guard:** Extracts order IDs, numbers, and codes (`ORD-101` vs `ORD-102`) into `entities_key` and requires an exact entity match before accepting cosine similarity.
 4. **What breaks first at 10x traffic:**
-   Single-node EC2 Postgres write IOPS / connection pool saturation and single-process Redis/Gateway CPU. Scaling path: (a) stateless horizontally scaled FastAPI gateway instances behind an ALB, (b) ClickHouse/TimescaleDB + batched `COPY`/bulk inserts in multiple `worker` replicas for traces, (c) dedicated Redis cluster + RDS Postgres with read replicas, and (d) local ONNX/dedicated embedding microservice so cache lookups stay `<10 ms`.
+   Single-node VM Postgres write IOPS / connection pool saturation and single-process Redis/Gateway CPU. Scaling path: (a) stateless horizontally scaled FastAPI gateway instances behind a load balancer, (b) ClickHouse/TimescaleDB + batched `COPY`/bulk inserts in multiple `worker` replicas for traces, (c) managed Redis cluster + Postgres with read replicas, and (d) local ONNX/dedicated embedding microservice so cache lookups stay `<10 ms`.
 
 ---
 
@@ -97,12 +97,14 @@ Live OCI production benchmark (`https://tomato-ai.duckdns.org`, **40 distinct co
 
 ---
 
-## AWS EC2 Deployment (Single Live HTTPS URL)
+## Live Deployment (Oracle Cloud Infrastructure + Docker Compose + Caddy HTTPS)
 
-1. Provision an Ubuntu EC2 instance (`t3.small` or `t3.medium`), open ports `22`, `80`, `443` in the Security Group.
-2. Point a free DuckDNS domain (e.g. `tomato-ai.duckdns.org`) to the EC2 public IP.
-3. Install Docker & Docker Compose on EC2, clone this public repo, and create `.env` from `.env.example` (setting `GROQ_API_KEY`, `GEMINI_API_KEY`, `ENABLE_EVAL_HOOKS=true`, `DOMAIN_NAME=tomato-ai.duckdns.org`).
-4. Start the full stack:
+Deployed live at **`https://tomato-ai.duckdns.org`** on an OCI Always Free Ubuntu ARM64 VM (`VM.Standard.A1.Flex`, 2 OCPU, 12 GB RAM):
+
+1. Provision an Ubuntu VM (`2 OCPU / 12 GB RAM`), open TCP ports `22`, `80`, and `443` in the OCI VCN Security List **and** insert `iptables` ACCEPT rules for `80`/`443` above the default OCI `REJECT` rule (`netfilter-persistent save`).
+2. Point DuckDNS (`tomato-ai.duckdns.org`) to the VM's public IPv4 address.
+3. Run `bash deploy/setup-ec2.sh` to install Docker & Compose (plus 2 GB swap), create `.env` from `.env.example` (setting `GROQ_API_KEY`, `GEMINI_API_KEY`, `ENABLE_EVAL_HOOKS=true`, `DOMAIN_NAME=tomato-ai.duckdns.org`).
+4. Start the full 6-container stack (`postgres` with `pgvector`, `redis`, `backend`, `worker`, `frontend`, `caddy`):
    ```bash
    cd deploy
    sudo docker compose --env-file ../.env up -d --build
@@ -110,3 +112,4 @@ Live OCI production benchmark (`https://tomato-ai.duckdns.org`, **40 distinct co
 5. Verify live URL:
    - Dashboard: `https://tomato-ai.duckdns.org/`
    - Providers hook: `curl https://tomato-ai.duckdns.org/api/eval/providers`
+   - End-to-end check: `python loadtest/verify_live.py --url https://tomato-ai.duckdns.org`
