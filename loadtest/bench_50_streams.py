@@ -63,9 +63,10 @@ async def run_one_stream(
 
 
 async def main() -> None:
-    parser = argparse.ArgumentParser(description="50 concurrent SSE stream benchmark")
+    parser = argparse.ArgumentParser(description="50 concurrent SSE stream benchmark across N teams")
     parser.add_argument("--url", default="http://127.0.0.1:8000", help="Gateway base URL")
     parser.add_argument("--concurrency", type=int, default=50)
+    parser.add_argument("--teams", type=int, default=30, help="Number of distinct concurrent teams")
     parser.add_argument("--model", default="mock-fast")
     args = parser.parse_args()
 
@@ -73,23 +74,33 @@ async def main() -> None:
         timeout=30.0,
         limits=httpx.Limits(max_connections=200, max_keepalive_connections=100),
     ) as client:
-        # Provision an isolated high-RPM team via eval hook
-        team_resp = await client.post(
-            f"{args.url}/api/eval/team",
-            json={"name": f"loadtest-{int(time.time())}", "rpm": 1000, "budget_inr": 5000.0},
+        # Provision N distinct teams via eval hook to verify multi-team concurrency
+        ts = int(time.time())
+        team_resps = await asyncio.gather(
+            *[
+                client.post(
+                    f"{args.url}/api/eval/team",
+                    json={"name": f"loadtest-{ts}-{t}", "rpm": 1000, "budget_inr": 5000.0},
+                )
+                for t in range(args.teams)
+            ]
         )
-        team_resp.raise_for_status()
-        api_key = team_resp.json()["api_key"]
+        for tr in team_resps:
+            tr.raise_for_status()
+        api_keys = [tr.json()["api_key"] for tr in team_resps]
 
-        # Warm up connection pool (50 keep-alive connections)
+        # Warm up connection pool (50 keep-alive connections across the teams)
         await asyncio.gather(
-            *[run_one_stream(client, args.url, api_key, args.model, i) for i in range(args.concurrency)]
+            *[
+                run_one_stream(client, args.url, api_keys[i % len(api_keys)], args.model, i)
+                for i in range(args.concurrency)
+            ]
         )
 
         t_all = time.perf_counter()
         results = await asyncio.gather(
             *[
-                run_one_stream(client, args.url, api_key, args.model, i)
+                run_one_stream(client, args.url, api_keys[i % len(api_keys)], args.model, i)
                 for i in range(args.concurrency)
             ]
         )
@@ -102,6 +113,7 @@ async def main() -> None:
 
     print("=== Tomato Gateway G2 Load Test ===")
     print(f"Target:             {args.url}")
+    print(f"Distinct Teams:     {len(api_keys)}")
     print(f"Concurrency:        {args.concurrency} streams")
     print(f"Succeeded / Fail:   {len(ok_totals)} / {failures}")
     print(f"Total Wall Time:    {wall_ms} ms")

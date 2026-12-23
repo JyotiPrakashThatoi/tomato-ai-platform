@@ -85,13 +85,15 @@ npm run dev
 ## G2 Load Test (50 Concurrent SSE Streams)
 
 ```bash
-# Start gateway with ENABLE_MOCK_PROVIDER=true to isolate pure gateway overhead (excluding upstream LLM time)
-python loadtest/bench_50_streams.py --url http://127.0.0.1:8000 --concurrency 50 --model mock-fast
+# Run against live deployment (ENABLE_MOCK_PROVIDER=true temporarily to isolate pure gateway overhead)
+python loadtest/bench_50_streams.py --url https://tomato-ai.duckdns.org --teams 40 --concurrency 50 --model mock-fast
 ```
-Local 50-stream benchmark (`bench_50_streams.py`, Windows 1-worker dev run, `50/50` succeeded):
-- **Gateway Overhead p50:** `0.46 ms`
-- **Gateway Overhead p95:** `0.94 ms`
-*(Re-run against the live AWS EC2 HTTPS endpoint after deployment and update with live-URL metrics.)*
+Live OCI production benchmark (`https://tomato-ai.duckdns.org`, **40 distinct concurrent teams**, **50 concurrent SSE streams**, real PostgreSQL + Redis + FastAPI `--workers 2` + Caddy HTTPS, `50/50` succeeded):
+- **Distinct Teams:** `40`
+- **Concurrency:** `50` SSE streams (`355.84 ms` total wall time)
+- **Gateway Overhead p50:** `1.34 ms`
+- **Gateway Overhead p95:** `4.05 ms` *(target: `<50 ms`)*
+- **Client End-to-End TTFB p50 / p95 (over internet HTTPS):** `219.4 ms` / `322.79 ms`
 
 ---
 
