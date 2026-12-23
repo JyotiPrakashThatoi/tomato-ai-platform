@@ -1,7 +1,7 @@
 {$DOMAIN_NAME:localhost} {
     # Hot path & API endpoints go straight to FastAPI Gateway (zero Next.js proxy hop)
     @api {
-        path /v1/* /api/* /mcp/* /health
+        path /v1/* /api/* /mcp /mcp/* /health
     }
     handle @api {
         reverse_proxy backend:8000 {
