@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Add 2GB swap if none exists (prevents OOM during Next.js Docker build on t3.micro/t3.small)
+# Add 2GB swap if none exists (prevents OOM during Next.js Docker build on small VMs)
 if [ ! -f /swapfile ] && [ "$(swapon --show | wc -l)" -eq 0 ]; then
   sudo fallocate -l 2G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048
   sudo chmod 600 /swapfile
@@ -10,7 +10,7 @@ if [ ! -f /swapfile ] && [ "$(swapon --show | wc -l)" -eq 0 ]; then
   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
 fi
 
-# One-time Ubuntu EC2 bootstrap script for Tomato AI Platform
+# One-time Ubuntu VM bootstrap script for Tomato AI Platform (OCI / cloud VM)
 sudo apt-get update -y
 sudo apt-get install -y ca-certificates curl gnupg git
 

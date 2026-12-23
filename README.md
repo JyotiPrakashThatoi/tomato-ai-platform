@@ -103,7 +103,7 @@ Deployed live at **`https://tomato-ai.duckdns.org`** on an OCI Always Free Ubunt
 
 1. Provision an Ubuntu VM (`2 OCPU / 12 GB RAM`), open TCP ports `22`, `80`, and `443` in the OCI VCN Security List **and** insert `iptables` ACCEPT rules for `80`/`443` above the default OCI `REJECT` rule (`netfilter-persistent save`).
 2. Point DuckDNS (`tomato-ai.duckdns.org`) to the VM's public IPv4 address.
-3. Run `bash deploy/setup-ec2.sh` to install Docker & Compose (plus 2 GB swap), create `.env` from `.env.example` (setting `GROQ_API_KEY`, `GEMINI_API_KEY`, `ENABLE_EVAL_HOOKS=true`, `DOMAIN_NAME=tomato-ai.duckdns.org`).
+3. Run `bash deploy/setup-vm.sh` to install Docker & Compose (plus 2 GB swap), create `.env` from `.env.example` (setting `GROQ_API_KEY`, `GEMINI_API_KEY`, `ENABLE_EVAL_HOOKS=true`, `DOMAIN_NAME=tomato-ai.duckdns.org`).
 4. Start the full 6-container stack (`postgres` with `pgvector`, `redis`, `backend`, `worker`, `frontend`, `caddy`):
    ```bash
    cd deploy
