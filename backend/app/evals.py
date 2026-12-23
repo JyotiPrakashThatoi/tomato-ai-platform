@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -10,7 +12,7 @@ from app.config import Settings, compute_cost_inr
 from app.guardrails import validate_json_schema
 from app.prompts import render_prompt_template
 from app.providers import ProviderError
-from app.router import GatewayRouter, build_candidate_chain
+from app.router import GatewayRouter, RouteCandidate, build_candidate_chain
 
 
 class _EvalOrderSandbox:
@@ -105,7 +107,13 @@ async def execute_eval_run(
                         "json_schema": {"name": "eval_output", "schema": case["json_schema"]},
                     }
 
-                candidates = build_candidate_chain(model_name, {"routing_policy": "fastest"}, settings)
+                # Pin evals to the exact requested provider/model so cross-provider fallback
+                # never skews model comparison metrics or mixes tool-call signatures.
+                if "/" in model_name:
+                    p_name, m_name = model_name.split("/", 1)
+                    candidates = [RouteCandidate(provider=p_name, model=m_name)]
+                else:
+                    candidates = build_candidate_chain(model_name, {"routing_policy": "fastest"}, settings)[:1]
                 t0 = time.perf_counter()
                 passed = False
                 output_text = ""
@@ -151,6 +159,8 @@ async def execute_eval_run(
                     err_msg = exc.message
                 lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 cost = round(cost, 6)
+                if type(store).__name__ != "MemoryStore":
+                    await asyncio.sleep(0.5)
 
                 b["total_cases"] += 1
                 if passed:
@@ -198,5 +208,5 @@ def _score_case(output_text: str, case: dict[str, Any]) -> bool:
     kws = case.get("expected_keywords") or []
     if not kws:
         return bool(output_text.strip())
-    low = output_text.lower()
+    low = re.sub(r"[\u2010-\u2015\u2212]", "-", output_text).lower()
     return all(str(kw).lower() in low for kw in kws)
