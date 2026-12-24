@@ -171,6 +171,10 @@ class AgentChatRequest(BaseModel):
     model: str = "auto"
 
 
+class McpAskRequest(BaseModel):
+    question: str
+
+
 def create_app(
     settings_override: Settings | None = None,
     store_override: BaseStore | None = None,
@@ -439,6 +443,16 @@ def create_app(
                     yield b"data: [DONE]\n\n"
 
                 return StreamingResponse(_cached_sse(), media_type="text/event-stream", headers=headers)
+            cached_resp["_tomato"] = {
+                "trace_id": trace_id,
+                "provider": cache_hit_obj["provider"],
+                "model": cache_hit_obj["model"],
+                "cost_inr": 0.0,
+                "cache_hit": True,
+                "fallback_used": False,
+                "pii_redacted_count": pii_count,
+                "schema_repaired": False,
+            }
             return JSONResponse(content=cached_resp, headers=headers)
 
         # 6. Build routing chain & parse X-Tomato-Chaos (M2)
@@ -953,33 +967,36 @@ def create_app(
         if method == "tools/list":
             return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools_schema}}
 
-        if method == "tools/call":
-            tname = params.get("name")
-            targs = params.get("arguments") or {}
+        async def _execute_mcp_tool(tname: str, targs: dict[str, Any]) -> dict[str, Any] | None:
             store = app.state.store
             redis: RedisManager = app.state.redis
-
             if tname == "which_team_spent_most":
                 m = await store.get_observability_metrics()
                 teams = m.get("spend_by_team") or []
                 top = max(teams, key=lambda x: x["spend_inr"]) if teams else None
-                res_obj = {"top_team": top, "all_teams": teams}
-            elif tname == "get_platform_metrics":
-                res_obj = await store.get_observability_metrics()
-            elif tname == "list_recent_errors":
+                return {"top_team": top, "all_teams": teams}
+            if tname == "get_platform_metrics":
+                return await store.get_observability_metrics()
+            if tname == "list_recent_errors":
                 traces = await store.list_traces(limit=100)
                 errs = [t for t in traces if int(t.get("status_code", 200)) >= 400][: int(targs.get("limit", 10))]
-                res_obj = {"errors": errs}
-            elif tname == "circuit_breaker_status":
+                return {"errors": errs}
+            if tname == "circuit_breaker_status":
                 out = {}
                 for p in app.state.providers.configured_providers():
                     out[p] = await redis.get_cb_state(p)
-                res_obj = {"circuit_breakers": out}
-            elif tname == "promote_prompt":
+                return {"circuit_breakers": out}
+            if tname == "promote_prompt":
                 p = await store.promote_prompt(targs["slug"], int(targs["version"]))
                 await invalidate_prompt_cache(redis, targs["slug"])
-                res_obj = {"promoted": p}
-            else:
+                return {"promoted": p}
+            return None
+
+        if method == "tools/call":
+            tname = params.get("name")
+            targs = params.get("arguments") or {}
+            res_obj = await _execute_mcp_tool(str(tname), targs)
+            if res_obj is None:
                 return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {tname}"}}
 
             return {
@@ -989,6 +1006,101 @@ def create_app(
             }
 
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+    @app.post("/api/admin/mcp-ask")
+    async def mcp_natural_language_ask(req: McpAskRequest) -> dict[str, Any]:
+        """LLM-powered MCP client that discovers /mcp tools, executes them, and answers any platform question."""
+        mcp_tools_resp = await mcp_endpoint(
+            type("Req", (), {"json": staticmethod(lambda: asyncio.sleep(0, result={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))})()
+        )
+        mcp_tools = mcp_tools_resp["result"]["tools"]
+        openai_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "parameters": t["inputSchema"],
+                },
+            }
+            for t in mcp_tools
+        ]
+
+        messages: list[dict[str, Any]] = [
+            {
+                "role": "system",
+                "content": "You are Tomato AI Platform's MCP Assistant. Always call the relevant MCP tool(s) to answer the user's question accurately using real data (currency is INR ₹). Be concise.",
+            },
+            {"role": "user", "content": req.question},
+        ]
+
+        tool_logs: list[dict[str, Any]] = []
+        answer = ""
+        for _ in range(3):
+            gw_resp = await _run_gateway_completion(
+                body={
+                    "model": "auto",
+                    "messages": messages,
+                    "tools": openai_tools,
+                    "tool_choice": "auto",
+                    "temperature": 0.1,
+                },
+                raw_key="tmt_admin_demo_key_001",
+                cache_bypass=True,
+            )
+            if isinstance(gw_resp, JSONResponse):
+                data = json.loads(gw_resp.body.decode("utf-8"))
+                if gw_resp.status_code >= 400:
+                    raise HTTPException(status_code=gw_resp.status_code, detail=data)
+            else:
+                raise HTTPException(status_code=500, detail="Unexpected gateway response")
+
+            msg = data.get("choices", [{}])[0].get("message", {})
+            tcalls = msg.get("tool_calls") or []
+            if not tcalls:
+                answer = msg.get("content") or ""
+                break
+
+            messages.append({"role": "assistant", "content": msg.get("content"), "tool_calls": tcalls})
+            for tc in tcalls:
+                fn = tc.get("function", {})
+                fname = fn.get("name", "")
+                raw_args = fn.get("arguments", "{}")
+                try:
+                    pargs = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                except json.JSONDecodeError:
+                    pargs = {}
+                mcp_res = await mcp_endpoint(
+                    type(
+                        "Req",
+                        (),
+                        {
+                            "json": staticmethod(
+                                lambda n=fname, a=pargs: asyncio.sleep(
+                                    0,
+                                    result={
+                                        "jsonrpc": "2.0",
+                                        "id": 2,
+                                        "method": "tools/call",
+                                        "params": {"name": n, "arguments": a},
+                                    },
+                                )
+                            )
+                        },
+                    )()
+                )
+                txt = mcp_res.get("result", {}).get("content", [{}])[0].get("text", "{}")
+                tool_logs.append({"tool": fname, "arguments": pargs, "mcp_response": mcp_res})
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.get("id", f"call_{fname}"),
+                        "name": fname,
+                        "content": txt,
+                    }
+                )
+
+        return {"answer": answer, "tools_called": tool_logs}
 
     return app
 

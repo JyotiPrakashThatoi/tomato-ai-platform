@@ -8,11 +8,13 @@ interface Props {
   traces: any[];
   breakers: Record<string, any>;
   shadows: any[];
+  refreshing?: boolean;
+  lastUpdated?: string;
   onRefresh: () => void;
   onResetBreaker: (provider: string) => void;
 }
 
-export function ObservabilityTab({ metrics, traces, breakers, shadows, onRefresh, onResetBreaker }: Props) {
+export function ObservabilityTab({ metrics, traces, breakers, shadows, refreshing, lastUpdated, onRefresh, onResetBreaker }: Props) {
   const m = metrics || {};
   const spendByTeam: any[] = m.spend_by_team || [];
   const maxSpend = Math.max(0.0001, ...spendByTeam.map((t) => Number(t.spend_inr || 0)));
@@ -24,12 +26,17 @@ export function ObservabilityTab({ metrics, traces, breakers, shadows, onRefresh
           <h2 className="text-lg font-semibold text-white">Live Gateway Observability</h2>
           <p className="text-xs text-slate-400">Async trace pipeline via Redis Streams → PostgreSQL</p>
         </div>
-        <button
-          onClick={onRefresh}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> Refresh
-        </button>
+        <div className="flex items-center gap-3">
+          {lastUpdated && <span className="text-[11px] text-slate-500">Updated {lastUpdated}</span>}
+          <button
+            onClick={onRefresh}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            {refreshing ? "Refreshing..." : "Refresh"}
+          </button>
+        </div>
       </div>
 
       {/* KPI Cards */}
@@ -83,7 +90,10 @@ export function ObservabilityTab({ metrics, traces, breakers, shadows, onRefresh
                 <div key={prov} className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2">
                   <div>
                     <div className="text-sm font-medium capitalize text-white">{prov}</div>
-                    <div className="text-[11px] text-slate-400">Failures: {cb.failures ?? 0}</div>
+                    <div className="text-[11px] text-slate-400">
+                      Failures: {cb.failures ?? 0}
+                      {isOpen ? " · Cooldown 30s (or click Reset)" : ""}
+                    </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <span

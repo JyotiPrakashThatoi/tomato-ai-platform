@@ -37,65 +37,20 @@ export function AgentLabTab({ orders, tickets, onRefresh }: Props) {
     }
   }
 
-  function pickMcpTool(question: string): { name: string; arguments: Record<string, any> } {
-    const q = question.toLowerCase();
-    if (q.includes("error") || q.includes("fail") || q.includes("block")) {
-      return { name: "list_recent_errors", arguments: { limit: 10 } };
-    }
-    if (q.includes("circuit") || q.includes("breaker") || q.includes("provider")) {
-      return { name: "circuit_breaker_status", arguments: {} };
-    }
-    if (q.includes("metric") || q.includes("latency") || q.includes("p95") || q.includes("p50") || q.includes("cache")) {
-      return { name: "get_platform_metrics", arguments: {} };
-    }
-    return { name: "which_team_spent_most", arguments: {} };
-  }
-
   async function runMcpQuestion(questionText?: string) {
     const q = (questionText ?? mcpQuery).trim() || "Which team spent the most?";
     setLabBusy(true);
     try {
-      const tool = pickMcpTool(q);
-      const res = await fetch("/mcp", {
+      const res = await fetch("/api/admin/mcp-ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: tool,
-        }),
+        body: JSON.stringify({ question: q }),
       });
-      const rpc = await res.json();
-      const rawText = rpc?.result?.content?.[0]?.text;
-      let parsed: any = rpc;
-      if (typeof rawText === "string") {
-        try {
-          parsed = JSON.parse(rawText);
-        } catch {
-          parsed = rawText;
-        }
-      }
-      if (tool.name === "which_team_spent_most" && parsed?.top_team) {
-        const t = parsed.top_team;
-        setLabSummary(
-          `MCP Tool (${tool.name}): Top spender is "${t.team_name}" — ₹${Number(t.spend_inr).toFixed(4)} across ${t.requests} requests (${t.tokens} tokens).`
-        );
-      } else if (tool.name === "get_platform_metrics" && parsed?.total_requests !== undefined) {
-        setLabSummary(
-          `MCP Tool (${tool.name}): ${parsed.total_requests} requests · p50 ${parsed.p50_latency_ms}ms · p95 ${parsed.p95_latency_ms}ms · error rate ${(parsed.error_rate * 100).toFixed(1)}% · total ₹${Number(parsed.total_cost_inr).toFixed(4)}.`
-        );
-      } else if (tool.name === "circuit_breaker_status" && parsed?.circuit_breakers) {
-        const states = Object.entries(parsed.circuit_breakers)
-          .map(([p, s]: [string, any]) => `${p}: ${s.state}`)
-          .join(", ");
-        setLabSummary(`MCP Tool (${tool.name}): ${states}`);
-      } else if (tool.name === "list_recent_errors" && Array.isArray(parsed?.errors)) {
-        setLabSummary(`MCP Tool (${tool.name}): Found ${parsed.errors.length} recent error/blocked traces.`);
-      } else {
-        setLabSummary(`MCP Tool (${tool.name}) executed successfully.`);
-      }
-      setLabOut(JSON.stringify(parsed, null, 2));
+      const data = await res.json();
+      const used = (data.tools_called || []).map((t: any) => t.tool).join(", ") || "none";
+      setLabSummary(data.answer || `MCP executed (${used})`);
+      setLabOut(JSON.stringify(data.tools_called ?? data, null, 2));
+      onRefresh();
     } finally {
       setLabBusy(false);
     }
@@ -111,6 +66,7 @@ export function AgentLabTab({ orders, tickets, onRefresh }: Props) {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
         Authorization: "Bearer tmt_admin_demo_key_001",
+        "X-Tomato-Cache": "bypass",
       };
       let prompt = "Say hello from Tomato Gateway.";
       if (mode === "chaos") {
@@ -129,13 +85,15 @@ export function AgentLabTab({ orders, tickets, onRefresh }: Props) {
         }),
       });
       const data = await res.json();
+      const prov = data?._tomato?.provider || res.headers.get("X-Tomato-Provider") || "provider";
+      const mod = data?._tomato?.model || res.headers.get("X-Tomato-Model") || "auto";
       if (mode === "chaos") {
         setLabSummary(
-          `Chaos Failover: groq was forced down, request succeeded via ${data?._tomato?.provider}/${data?._tomato?.model} (fallback=${data?._tomato?.fallback_used}).`
+          `Chaos Failover: groq was forced down, request succeeded via ${prov}/${mod} (fallback=${data?._tomato?.fallback_used ?? res.headers.get("X-Tomato-Fallback-Used")}).`
         );
       } else if (mode === "pii") {
         setLabSummary(
-          `PII Guardrail: Redacted ${data?._tomato?.pii_redacted_count ?? 0} PII entities (EN + Hindi) before sending to ${data?._tomato?.provider}.`
+          `PII Guardrail: Redacted ${data?._tomato?.pii_redacted_count ?? 0} PII entities (EN + Hindi) before sending to ${prov}/${mod}.`
         );
       }
       setLabOut(JSON.stringify(data, null, 2));

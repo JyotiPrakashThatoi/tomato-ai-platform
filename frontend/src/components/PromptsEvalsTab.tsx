@@ -36,6 +36,8 @@ export function PromptsEvalsTab({ prompts, datasets, runs, onRefresh }: Props) {
     onRefresh();
   }
 
+  const hasActiveRun = runs.some((r) => r.status === "queued" || r.status === "running");
+
   async function handleTriggerEval(datasetId: string) {
     setRunning(true);
     try {
@@ -49,7 +51,6 @@ export function PromptsEvalsTab({ prompts, datasets, runs, onRefresh }: Props) {
           models: ["groq/openai/gpt-oss-20b", "gemini/gemini-3.5-flash-lite"],
         }),
       });
-      setTimeout(onRefresh, 1500);
       onRefresh();
     } finally {
       setRunning(false);
@@ -140,11 +141,12 @@ export function PromptsEvalsTab({ prompts, datasets, runs, onRefresh }: Props) {
           </div>
           {datasets[0] && (
             <button
-              disabled={running}
+              disabled={running || hasActiveRun}
               onClick={() => handleTriggerEval(datasets[0].id)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
             >
-              <Play className="h-3.5 w-3.5" /> {running ? "Starting..." : `Run Eval (${datasets[0].name})`}
+              <Play className="h-3.5 w-3.5" />{" "}
+              {running || hasActiveRun ? "Running Eval (auto-updating)..." : `Run Eval (${datasets[0].name})`}
             </button>
           )}
         </div>

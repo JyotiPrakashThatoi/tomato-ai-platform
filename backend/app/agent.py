@@ -109,8 +109,8 @@ async def execute_refund_tool(store: Any, name: str, args: dict[str, Any]) -> di
         amt = min(float(args.get("amount_inr", order["amount_inr"])), float(order["amount_inr"]))
         if amt > 1000.0:
             return {"ok": False, "error": "Amount exceeds 1000 INR auto-refund cap; use escalate_to_human"}
-        await store.update_order_status(oid, "refunded", False)
-        ticket = await store.create_refund_ticket(oid, "refund_issued", amt, args.get("reason", ""))
+        await store.update_order_status(order["order_id"], "refunded", False)
+        ticket = await store.create_refund_ticket(order["order_id"], "refund_issued", amt, args.get("reason", ""))
         return {"ok": True, "status": "refund_issued", "refund_amount_inr": amt, "ticket_id": ticket["id"]}
 
     if name == "escalate_to_human":
@@ -118,7 +118,7 @@ async def execute_refund_tool(store: Any, name: str, args: dict[str, Any]) -> di
         order = await store.get_order(oid)
         if not order:
             return {"ok": False, "error": "Order not found"}
-        ticket = await store.create_refund_ticket(oid, "escalated", 0.0, args.get("summary", ""))
+        ticket = await store.create_refund_ticket(order["order_id"], "escalated", 0.0, args.get("summary", ""))
         return {"ok": True, "status": "escalated", "ticket_id": ticket["id"]}
 
     return {"error": f"Unknown tool: {name}"}

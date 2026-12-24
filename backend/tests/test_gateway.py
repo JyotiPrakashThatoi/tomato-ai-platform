@@ -582,3 +582,15 @@ async def test_team_disable_enable_and_delete(ctx):
         json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert r_del.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_order_id_normalization_and_mcp_ask(ctx):
+    client, store, _, _ = ctx
+    assert (await store.get_order("ORD 102"))["order_id"] == "ORD-102"
+    assert (await store.get_order("ord101"))["order_id"] == "ORD-101"
+    assert (await store.get_order("103"))["order_id"] == "ORD-103"
+
+    r = await client.post("/api/admin/mcp-ask", json={"question": "what is total spend?"})
+    assert r.status_code == 200
+    assert "answer" in r.json()

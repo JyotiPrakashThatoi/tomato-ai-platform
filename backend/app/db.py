@@ -21,6 +21,17 @@ def generate_api_key() -> str:
     return f"tmt_{secrets.token_urlsafe(24)}"
 
 
+def normalize_order_id(order_id: str) -> str:
+    raw = " ".join(order_id.strip().upper().split())
+    if raw.isdigit():
+        return f"ORD-{raw}"
+    if raw.startswith("ORD") and "-" not in raw:
+        rest = raw[3:].strip(" _")
+        if rest:
+            return f"ORD-{rest}"
+    return raw.replace(" ", "-")
+
+
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b))
     na = math.sqrt(sum(x * x for x in a))
@@ -861,8 +872,9 @@ class PostgresStore(BaseStore):
 
     async def get_order(self, order_id: str) -> dict[str, Any] | None:
         assert self.pool is not None
+        norm_id = normalize_order_id(order_id)
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT * FROM orders WHERE order_id = $1", order_id.upper())
+            row = await conn.fetchrow("SELECT * FROM orders WHERE order_id = $1", norm_id)
         if not row:
             return None
         d = dict(row)
@@ -1396,7 +1408,7 @@ class MemoryStore(BaseStore):
         return self.shadow_comparisons[:limit]
 
     async def get_order(self, order_id: str) -> dict[str, Any] | None:
-        o = self.orders.get(order_id.upper())
+        o = self.orders.get(normalize_order_id(order_id))
         return dict(o) if o else None
 
     async def list_orders(self) -> list[dict[str, Any]]:

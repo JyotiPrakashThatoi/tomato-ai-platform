@@ -21,8 +21,11 @@ export default function HomePage() {
   const [runs, setRuns] = useState<any[]>([]);
   const [orders, setOrders] = useState<any[]>([]);
   const [tickets, setTickets] = useState<any[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState("");
 
   const loadAll = useCallback(async () => {
+    setRefreshing(true);
     try {
       const [m, tr, cb, sh, tm, pr, ds, rn, ord, tk] = await Promise.all([
         fetch("/api/admin/observability/metrics").then((r) => r.json()),
@@ -46,16 +49,25 @@ export default function HomePage() {
       setRuns(rn.runs || []);
       setOrders(ord.orders || []);
       setTickets(tk.tickets || []);
+      setLastUpdated(new Date().toLocaleTimeString());
     } catch {
       // Gateway might still be starting up
+    } finally {
+      setRefreshing(false);
     }
   }, []);
 
+  const hasActiveEval = runs.some((r) => r.status === "queued" || r.status === "running");
+
   useEffect(() => {
     loadAll();
-    const id = setInterval(loadAll, 8000);
-    return () => clearInterval(id);
   }, [loadAll]);
+
+  useEffect(() => {
+    const intervalMs = hasActiveEval ? 2000 : 8000;
+    const id = setInterval(loadAll, intervalMs);
+    return () => clearInterval(id);
+  }, [loadAll, hasActiveEval]);
 
   async function resetBreaker(provider: string) {
     await fetch(`/api/admin/circuit-breakers/${provider}/reset`, { method: "POST" });
@@ -112,6 +124,8 @@ export default function HomePage() {
             traces={traces}
             breakers={breakers}
             shadows={shadows}
+            refreshing={refreshing}
+            lastUpdated={lastUpdated}
             onRefresh={loadAll}
             onResetBreaker={resetBreaker}
           />
