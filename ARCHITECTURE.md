@@ -138,7 +138,54 @@ Four independent guards stop the cache from returning a false positive:
 
 ---
 
-## 7. What Breaks First at 10x Traffic & Scaling Path
+## 7. Data Model (PostgreSQL + `pgvector` & Redis)
+
+Defined in [`backend/app/schema.sql`](backend/app/schema.sql) and [`backend/app/redis_client.py`](backend/app/redis_client.py):
+
+### PostgreSQL Tables
+| Table | Purpose | Key Columns |
+|---|---|---|
+| `teams` | Multi-tenant config, budgets, policies, shadow & A/B config | `id`, `name`, `routing_policy`, `rpm_limit`, `budget_inr`, `spent_inr`, `token_budget`, `tokens_used`, `blocked_topics`, `cache_threshold`, `cache_ttl_seconds`, `shadow_model`, `ab_config`, `is_active` |
+| `api_keys` | Per-team hashed Bearer keys (`ON DELETE CASCADE`) | `id`, `team_id`, `key_hash`, `key_prefix`, `raw_hint`, `rpm_override`, `is_active` |
+| `prompts` | Active prompt pointer for zero-deploy promotion | `slug` (PK), `description`, `active_version`, `updated_at` |
+| `prompt_versions` | Immutable versioned prompt templates + `{{vars}}` | `id`, `slug`, `version`, `template`, `variables` |
+| `eval_datasets` | Evaluation test suites with cases & expected keywords/schemas | `id`, `name`, `cases` (JSONB) |
+| `eval_runs` | Background evaluation job state, summary metrics, per-case results | `id`, `dataset_id`, `prompt_slug`, `versions`, `models`, `status`, `summary`, `results` |
+| `semantic_cache` | Team-isolated semantic cache with 384-d vectors | `id`, `team_id`, `partition_key`, `entities_key`, `embedding vector(384)`, `response_json`, `expires_at` |
+| `traces` | Async observability records (PII-redacted previews) | `id`, `team_id`, `route`, `provider`, `model`, `prompt_tokens`, `completion_tokens`, `cost_inr`, `latency_ms`, `cache_hit`, `fallback_used`, `pii_redacted_count`, `status_code` |
+| `shadow_comparisons` | G3 primary vs shadow latency, cost, and output previews | `id`, `trace_id`, `primary_model`, `shadow_model`, `primary_latency_ms`, `shadow_latency_ms` |
+| `orders` / `refund_tickets` | M8 mock orders DB and refund/escalation audit log | `order_id`, `amount_inr`, `status`, `eligible_for_refund` / `action`, `refund_amount_inr` |
+
+### Redis Keyspace
+* `rl:<key_id>:<minute_bucket>` — Fixed 60s RPM rate-limit counter (`INCR` + `EXPIRE 65`)
+* `cb:<provider>` & `cb_fail:<provider>` — Circuit breaker state hash (`CLOSED`/`OPEN`/`HALF_OPEN`) and rolling failure window
+* `l1cache:<sha256>` & `emb:<mode>:<sha256>` — Tier-1 exact cache & cached embeddings
+* `prompt:<slug>:active` — Active prompt cache (60s TTL, invalidated immediately on promote)
+* `tomato:traces` & `tomato:evals` — Redis Streams consumed via `XREADGROUP` by `app.worker`
+
+---
+
+## 8. Architectural Trade-offs
+
+1. **PostgreSQL + `pgvector` for Traces & Vectors vs. Dedicated ClickHouse + Qdrant:**
+   * *Choice:* Unified Postgres + `pgvector` for control plane, semantic cache, and traces (`PERCENTILE_CONT` for p50/p95).
+   * *Trade-off:* Dramatically simpler operations and zero data drift across 2 datastores (Postgres + Redis) vs. needing to offload `traces` to ClickHouse and add an HNSW index at >100k RPM.
+2. **Redis Fixed-Window RPM vs. Sliding-Window Lua Script:**
+   * *Choice:* Atomic Redis pipeline (`INCR` + `EXPIRE 65`) per 60s bucket.
+   * *Trade-off:* Sub-millisecond overhead and zero Lua compatibility issues, with minor 2x burst possibility across a minute boundary.
+3. **Hybrid Local Feature-Hashed + Optional Gemini Embeddings vs. Mandatory Remote Embeddings:**
+   * *Choice:* Pluggable `EMBEDDING_MODE=local|gemini` with Redis embedding caching.
+   * *Trade-off:* Local mode keeps G2 gateway overhead at `4.05 ms` p95 with zero external embedding quota risk; Gemini mode provides deeper semantic recall at higher first-miss latency.
+4. **Per-Request `X-Tomato-Chaos` Isolation vs. Tripping Global Circuit Breaker:**
+   * *Choice:* `X-Tomato-Chaos` forces simulated failure for that request only, while real upstream `429`/`5xx`/timeout failures trip the shared Redis circuit breaker.
+   * *Trade-off:* Prevents a single chaos test request from disrupting unrelated concurrent teams while still proving real resilience and automatic failover.
+5. **Single-VM Docker Compose + Caddy vs. Multi-Service Kubernetes/Managed DBs:**
+   * *Choice:* 6 containers on one OCI ARM64 VM (`2 OCPU / 12 GB RAM`) with Caddy auto-HTTPS.
+   * *Trade-off:* `<1 ms` container-to-container DB/Redis latency and \$0 cost, at the expense of single-node availability (solved horizontally in Section 9).
+
+---
+
+## 9. What Breaks First at 10x Traffic & Scaling Path
 
 1. **First bottlenecks at 10x:**
    * **Single-VM Postgres write IOPS & connection saturation** (`traces` inserts + `teams` usage updates + `semantic_cache` vector scans).

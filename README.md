@@ -33,22 +33,26 @@ Clients / Grader / Refund Agent
 ## Features Implemented
 
 ### Mandatory (M1–M8)
-- **M1 Gateway (`POST /v1/chat/completions`):** OpenAI-compatible chat completions, SSE streaming (`stream: true`), tool calls (`tools`, `tool_choice`), and per-team Bearer API keys across **Groq** and **Google Gemini**.
-- **M2 Routing & Resilience:** `fastest`, `cheapest`, `best_quality` policies (`"model": "auto"` routes by team policy), retries with exponential backoff + jitter, Redis-backed circuit breaker (`CLOSED → OPEN → HALF_OPEN`), and `X-Tomato-Chaos: fail-provider=<name>` failover.
-- **M3 Budgets & Limits:** Per-key RPM rate limits (HTTP `429` + `Retry-After`), per-team ₹ and token budgets (`429 budget_exceeded`), and exact provider token accounting (including streaming `stream_options: {"include_usage": true}`).
-- **M4 Semantic Cache:** Two-tier cache (L1 Redis exact hash + L2 `pgvector` cosine search), configurable threshold & TTL, strict `team_id` isolation, entity/ID fingerprint guard, and hit-rate metrics.
-- **M5 Guardrails:** PII redaction (phone, email, Aadhaar, PAN + Hindi/Devanagari bonus) before upstream LLM and before trace storage, per-team `blocked_topics`, and JSON-schema validation with 1 automatic repair retry.
-- **M6 Prompt Registry & Evals:** Versioned `{{variable}}` templates, background eval runner comparing `v1` vs `v2` across 2 models on accuracy, latency, and cost (₹), and zero-deploy promotion.
-- **M7 Observability:** Non-blocking Redis Stream trace pipeline, Postgres trace store, and Next.js dashboard showing p50/p95 latency, error rate, cache hit rate, and spend by team.
-- **M8 Reference Agent:** Tomato Refund-Resolution Agent (`lookup_order`, `check_refund_eligibility`, `issue_refund`, `escalate_to_human`) over a mock `orders` database, calling only `/v1/chat/completions` with live-promoted prompts.
+| ID | Requirement | Status | Implementation |
+|---|---|---|---|
+| M1 | OpenAI-compatible Gateway (`POST /v1/chat/completions`, SSE, tools, per-team keys) | ✅ Done & Live | `backend/app/main.py`, `providers.py` |
+| M2 | Routing (`cheapest`, `fastest`, `best_quality`, `auto`), fallback, CB, `X-Tomato-Chaos` | ✅ Done & Live | `backend/app/router.py`, `redis_client.py` |
+| M3 | Per-team INR/token budgets, per-key RPM `429`s, provider token accounting | ✅ Done & Live | `backend/app/main.py`, `config.py` |
+| M4 | Team-isolated semantic cache (`pgvector`, threshold, TTL, hit-rate, entity guard) | ✅ Done & Live | `backend/app/semantic_cache.py` |
+| M5 | Guardrails: PII redaction (phone, email, Aadhaar, PAN), blocked topics, JSON schema repair | ✅ Done & Live | `backend/app/guardrails.py` |
+| M6 | Versioned prompt registry (`{{vars}}`), eval runs (`v1` vs `v2` × 2 models), live promote | ✅ Done & Live | `backend/app/prompts.py`, `evals.py` |
+| M7 | Async trace pipeline (`Redis Streams → Postgres`), dashboard (p50/p95, errors, spend) | ✅ Done & Live | `backend/app/traces.py`, `worker.py`, `ObservabilityTab.tsx` |
+| M8 | Reference Refund Agent with tools over mock `orders` DB via gateway only | ✅ Done & Live | `backend/app/agent.py`, `AgentLabTab.tsx` |
 
 ### Good-to-Have & Bonus
-- **G1 Admin UI:** Next.js control plane for teams, keys, budgets, policies, prompts, evals, observability, and agent testing.
-- **G2 Load Test (`loadtest/bench_50_streams.py`):** 50 concurrent SSE streams benchmark measuring pure gateway overhead.
-- **G3 Shadow Traffic:** Configurable per-team `shadow_model` + `shadow_sample_rate` with side-by-side latency/cost comparisons.
-- **Bonus — MCP Server (`/mcp` & `backend/mcp_server.py`):** Exposes `which_team_spent_most`, `get_platform_metrics`, `list_recent_errors`, `circuit_breaker_status`, and `promote_prompt`.
-- **Bonus — Hindi PII Detection:** Normalizes Devanagari digits (`०-९`) and Hindi context keywords (`आधार`, `पैन`, `फ़ोन`, `मोबाइल`).
-- **Bonus — A/B Routing:** Configurable weighted split (`ab_config`) with online latency/cost/error comparison.
+| ID | Feature | Status | Implementation |
+|---|---|---|---|
+| G1 | Admin UI for teams, keys, budgets, policies, prompts, evals | ✅ Done & Live | `frontend/src/components/*` |
+| G2 | Load test (50 concurrent SSE streams, gateway overhead p95 < 50 ms) | ✅ Done (`4.05 ms` p95) | `loadtest/bench_50_streams.py` |
+| G3 | Shadow traffic (`shadow_model`, `shadow_sample_rate`) & comparisons | ✅ Done & Live | `backend/app/main.py` (`_run_shadow_traffic`) |
+| Bonus | Streamable HTTP & Stdio MCP server + natural-language Ask MCP | ✅ Done & Live | `/mcp`, `/api/admin/mcp-ask`, `backend/mcp_server.py` |
+| Bonus | Hindi / Devanagari PII detection (`०-९` + Hindi context words) | ✅ Done & Live | `backend/app/guardrails.py` |
+| Bonus | A/B routing with online latency/cost/error comparison | ✅ Done & Live | `backend/app/router.py`, `db.py` |
 
 ---
 
@@ -161,3 +165,22 @@ The live server exposes Streamable HTTP JSON-RPC 2.0 at **`https://tomato-ai.duc
   }
   ```
 * **Stdio Bridge (Claude Desktop / local stdio):** `python backend/mcp_server.py` with `TOMATO_GATEWAY_URL=https://tomato-ai.duckdns.org`.
+
+---
+
+## Test Logins & Seeded Demo Keys
+
+The dashboard (`https://tomato-ai.duckdns.org/`) is open for immediate evaluation (no login gate). Pre-seeded API keys for gateway testing:
+* **Platform Admin Team (`platform-admin`):** `tmt_admin_demo_key_001` (used by Gateway Lab probes)
+* **Refund Agent Team (`refund-agent`):** `tmt_refund_agent_key_001` (used by M8 Refund Agent)
+* **Automated Eval Provisioning:** `POST /api/eval/team` creates an isolated team and returns a fresh `tmt_...` API key.
+* **Mock Orders for Refund Agent:** `ORD-101` (eligible, ₹540), `ORD-102` (>7 days expired, ₹280), `ORD-103` (>₹1000 escalation, ₹1850), `ORD-104` (already refunded, ₹360), `ORD-105` (in transit, ₹920).
+
+---
+
+## AI Usage Log
+
+Built by Jyoti Prakash Thatoi using **Antigravity (Gemini)** as an AI engineering pair programmer across 3 days (Dec 22–24):
+* **Design & Planning:** Co-designed the FastAPI + Redis Streams + Postgres/`pgvector` + Next.js + Caddy architecture, schema, and zero-card OCI deployment topology.
+* **Code Generation & Iteration:** Scaffolded backend modules, Next.js tabs, Docker Compose setup, and `pytest` integration tests; verified and fixed live model IDs (`openai/gpt-oss-20b`, `gemini-3.5-flash-lite`), OCI `iptables` ordering, Caddy `/mcp` path routing, eval tool sandboxing, team disable/delete endpoints, and order ID normalization.
+* **Verification & Review:** Reviewed every module manually, ran `9/9` pytest integration tests, verified live end-to-end checks (`loadtest/verify_live.py`), and executed the 40-team / 50-stream G2 benchmark against the live HTTPS endpoint.
