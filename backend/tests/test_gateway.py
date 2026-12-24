@@ -539,3 +539,46 @@ async def test_prompts_evals_agent_observability_and_mcp(ctx):
     )
     assert mcp_call.status_code == 200
     assert "top_team" in mcp_call.json()["result"]["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_team_disable_enable_and_delete(ctx):
+    client, _, _, _ = ctx
+
+    tr = await client.post("/api/eval/team", json={"name": "temp-team"})
+    assert tr.status_code == 200
+    tid = tr.json()["team_id"]
+    api_key = tr.json()["api_key"]
+
+    # Disable team -> 403 team_disabled
+    dis = await client.patch(f"/api/admin/teams/{tid}", json={"is_active": False})
+    assert dis.status_code == 200
+    assert dis.json()["team"]["is_active"] is False
+
+    r_dis = await client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r_dis.status_code == 403
+    assert r_dis.json()["error"]["code"] == "team_disabled"
+
+    # Re-enable team -> 200 OK
+    en = await client.patch(f"/api/admin/teams/{tid}", json={"is_active": True})
+    assert en.status_code == 200
+    r_en = await client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r_en.status_code == 200
+
+    # Delete team -> 200 deleted, key now rejected with 401
+    dl = await client.delete(f"/api/admin/teams/{tid}")
+    assert dl.status_code == 200
+    r_del = await client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r_del.status_code == 401

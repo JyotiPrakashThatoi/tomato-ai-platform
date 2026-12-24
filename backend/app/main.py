@@ -128,11 +128,16 @@ class UpdateTeamRequest(BaseModel):
     shadow_model: str | None = None
     shadow_sample_rate: float | None = None
     ab_config: dict[str, Any] | None = None
+    is_active: bool | None = None
 
 
 class CreateKeyRequest(BaseModel):
     label: str = "service-key"
     rpm_override: int | None = None
+
+
+class UpdateKeyRequest(BaseModel):
+    is_active: bool
 
 
 class CreatePromptRequest(BaseModel):
@@ -265,6 +270,8 @@ def create_app(
         team = await store.get_team_by_api_key(raw_key)
         if not team:
             return _openai_error(401, "Invalid Tomato API key", "authentication_error", "invalid_api_key")
+        if not team.get("is_active", True):
+            return _openai_error(403, f"Team '{team['name']}' is currently disabled", "permission_error", "team_disabled")
 
         # 1. Per-key RPM check (M3)
         rpm_limit = int(team.get("effective_rpm") or 60)
@@ -762,6 +769,27 @@ def create_app(
     @app.post("/api/admin/teams/{team_id}/keys")
     async def admin_create_key(team_id: str, req: CreateKeyRequest) -> dict[str, Any]:
         return await app.state.store.create_api_key(team_id, req.label, req.rpm_override)
+
+    @app.delete("/api/admin/teams/{team_id}")
+    async def admin_delete_team(team_id: str) -> dict[str, Any]:
+        deleted = await app.state.store.delete_team(team_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Team not found")
+        return {"deleted": True, "team_id": team_id}
+
+    @app.patch("/api/admin/keys/{key_id}")
+    async def admin_update_key(key_id: str, req: UpdateKeyRequest) -> dict[str, Any]:
+        updated = await app.state.store.set_api_key_active(key_id, req.is_active)
+        if not updated:
+            raise HTTPException(status_code=404, detail="API key not found")
+        return {"key": updated}
+
+    @app.delete("/api/admin/keys/{key_id}")
+    async def admin_delete_key(key_id: str) -> dict[str, Any]:
+        deleted = await app.state.store.delete_api_key(key_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="API key not found")
+        return {"deleted": True, "key_id": key_id}
 
     @app.get("/api/admin/circuit-breakers")
     async def admin_cb_status() -> dict[str, Any]:

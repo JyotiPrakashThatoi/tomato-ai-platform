@@ -340,7 +340,7 @@ class PostgresStore(BaseStore):
         allowed = {
             "routing_policy", "rpm_limit", "budget_inr", "token_budget",
             "blocked_topics", "cache_enabled", "cache_threshold", "cache_ttl_seconds",
-            "shadow_model", "shadow_sample_rate", "ab_config",
+            "shadow_model", "shadow_sample_rate", "ab_config", "is_active",
         }
         sets = []
         vals: list[Any] = [uuid.UUID(team_id)]
@@ -383,6 +383,33 @@ class PostgresStore(BaseStore):
                 rpm_override,
             )
         return {"id": str(key_id), "api_key": raw_key, "label": label, "key_prefix": raw_key[:10]}
+
+    async def delete_team(self, team_id: str) -> bool:
+        assert self.pool is not None
+        async with self.pool.acquire() as conn:
+            res = await conn.execute("DELETE FROM teams WHERE id = $1", uuid.UUID(team_id))
+        return res.endswith("1")
+
+    async def set_api_key_active(self, key_id: str, is_active: bool) -> dict[str, Any] | None:
+        assert self.pool is not None
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE api_keys SET is_active = $2 WHERE id = $1 RETURNING id, team_id, key_prefix, raw_hint, label, is_active",
+                uuid.UUID(key_id),
+                is_active,
+            )
+        if not row:
+            return None
+        d = dict(row)
+        d["id"] = str(d["id"])
+        d["team_id"] = str(d["team_id"])
+        return d
+
+    async def delete_api_key(self, key_id: str) -> bool:
+        assert self.pool is not None
+        async with self.pool.acquire() as conn:
+            res = await conn.execute("DELETE FROM api_keys WHERE id = $1", uuid.UUID(key_id))
+        return res.endswith("1")
 
     async def record_usage(self, team_id: str, tokens: int, cost_inr: float) -> None:
         assert self.pool is not None
@@ -1002,6 +1029,7 @@ class MemoryStore(BaseStore):
             "shadow_model": None,
             "shadow_sample_rate": 0.0,
             "ab_config": None,
+            "is_active": True,
             "created_at": _iso(_now()),
         }
         krec = {
@@ -1051,6 +1079,7 @@ class MemoryStore(BaseStore):
             "shadow_model": None,
             "shadow_sample_rate": 0.0,
             "ab_config": None,
+            "is_active": True,
             "created_at": _iso(_now()),
         }
         self.teams[tid] = team
@@ -1113,6 +1142,33 @@ class MemoryStore(BaseStore):
         self.keys_by_hash[hash_api_key(raw_key)] = krec
         self.keys_by_team.setdefault(team_id, []).append(krec)
         return {"id": kid, "api_key": raw_key, "label": label, "key_prefix": raw_key[:10]}
+
+    async def delete_team(self, team_id: str) -> bool:
+        if team_id not in self.teams:
+            return False
+        self.teams.pop(team_id, None)
+        self.keys_by_team.pop(team_id, None)
+        for kh in [h for h, k in self.keys_by_hash.items() if k["team_id"] == team_id]:
+            self.keys_by_hash.pop(kh, None)
+        self.semantic_cache = [c for c in self.semantic_cache if c["team_id"] != team_id]
+        return True
+
+    async def set_api_key_active(self, key_id: str, is_active: bool) -> dict[str, Any] | None:
+        for k in self.keys_by_hash.values():
+            if k["id"] == key_id:
+                k["is_active"] = is_active
+                return dict(k)
+        return None
+
+    async def delete_api_key(self, key_id: str) -> bool:
+        for kh, k in list(self.keys_by_hash.items()):
+            if k["id"] == key_id:
+                self.keys_by_hash.pop(kh, None)
+                tid = k["team_id"]
+                if tid in self.keys_by_team:
+                    self.keys_by_team[tid] = [x for x in self.keys_by_team[tid] if x["id"] != key_id]
+                return True
+        return False
 
     async def record_usage(self, team_id: str, tokens: int, cost_inr: float) -> None:
         t = self.teams.get(team_id)
