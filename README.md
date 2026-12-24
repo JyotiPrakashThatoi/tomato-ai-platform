@@ -68,17 +68,26 @@ Clients / Grader / Refund Agent
 ## Local Development & Tests
 
 ```bash
-# Backend tests (offline integration suite using MemoryStore + FakeRedis + deterministic provider sim)
+# Backend integration tests (9 tests: routing, chaos, CB, 429s, EN+Hindi PII, schema repair, cache, evals, agent, team lifecycle, MCP)
 backend\.venv\Scripts\python.exe -m pytest -c backend\pytest.ini backend\tests -v
 
 # Run API server locally
 cd backend
 ..\backend\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
 
-# Run Frontend locally
+# Run Frontend locally (also verify production build with `npm run build`)
 cd frontend
 npm run dev
 ```
+
+### Key API Endpoints & Pricing Model
+* **Data Plane:** `POST /v1/chat/completions` (`Authorization: Bearer <key>`, `stream: true`, `tools`, `response_format`, `X-Tomato-Chaos: fail-provider=<name>`, `X-Tomato-Cache: bypass`)
+* **Automated Eval Hooks (`ENABLE_EVAL_HOOKS=true`):**
+  * `POST /api/eval/team` (optional `rpm`, `budget_inr`, `blocked_topics`) → `{"api_key", "team_id", "team_name"}`
+  * `GET /api/eval/providers` → `{"providers": ["groq", "gemini"]}`
+* **Control Plane & Agent:** `/api/admin/teams` (`GET`, `POST`, `PATCH`, `DELETE`), `/api/admin/keys/{key_id}` (`PATCH`, `DELETE`), `/api/admin/prompts` + `/promote`, `/api/admin/evals/runs`, `/api/admin/observability/*`, `/api/agent/chat`, `/api/admin/mcp-ask`
+* **INR Usage Billing (`MODEL_PRICING_INR_PER_1M`):** Tracks simulated production INR spend (`openai/gpt-oss-20b`: ₹6.38/₹25.50 per 1M in/out; `gemini-3.5-flash-lite`: ₹8.50/₹34.00 per 1M in/out; ₹0 on cache hits) using provider token counts (`stream_options.include_usage` on SSE).
+* **Live Eval Run (`refund-eval-v1`, `v1` vs `v2`):** `v1` scored `75%` (`3/4`) on `gemini-3.5-flash-lite` (`5050 ms` avg) vs `v2` **`100%` (`4/4`)** (`4085 ms` avg), while `groq/openai/gpt-oss-20b` averaged `496–1345 ms` at lower cost.
 
 ---
 
