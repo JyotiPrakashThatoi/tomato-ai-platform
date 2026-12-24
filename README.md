@@ -6,6 +6,8 @@ An internal AI platform for 40 product teams: OpenAI-compatible LLM gateway (`PO
 
 ## Architecture
 
+See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the full system architecture, request lifecycle, circuit breaker state machine, semantic cache safety guards, and 10x scaling plan.
+
 ```text
 Clients / Grader / Refund Agent
         │
