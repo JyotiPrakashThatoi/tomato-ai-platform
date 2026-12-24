@@ -113,3 +113,40 @@ Deployed live at **`https://tomato-ai.duckdns.org`** on an OCI Always Free Ubunt
    - Dashboard: `https://tomato-ai.duckdns.org/`
    - Providers hook: `curl https://tomato-ai.duckdns.org/api/eval/providers`
    - End-to-end check: `python loadtest/verify_live.py --url https://tomato-ai.duckdns.org`
+
+---
+
+## Connecting Coding Agents & Managers via MCP (`/mcp`)
+
+The live server exposes Streamable HTTP JSON-RPC 2.0 at **`https://tomato-ai.duckdns.org/mcp`** with 5 tools:
+`which_team_spent_most`, `get_platform_metrics`, `list_recent_errors`, `circuit_breaker_status`, and `promote_prompt`.
+
+* **Antigravity** (`~/.gemini/config/mcp_config.json` or **Additional Options `...` → MCP Servers**):
+  ```json
+  {
+    "mcpServers": {
+      "tomato-ai": { "url": "https://tomato-ai.duckdns.org/mcp" }
+    }
+  }
+  ```
+* **Claude Code** (already configured in [`.mcp.json`](.mcp.json), or run):
+  ```bash
+  claude mcp add --transport http tomato-ai https://tomato-ai.duckdns.org/mcp
+  ```
+* **VS Code** (already configured in [`.vscode/mcp.json`](.vscode/mcp.json)):
+  ```json
+  {
+    "servers": {
+      "tomato-ai": { "type": "http", "url": "https://tomato-ai.duckdns.org/mcp" }
+    }
+  }
+  ```
+* **Cursor** (`.cursor/mcp.json`):
+  ```json
+  {
+    "mcpServers": {
+      "tomato-ai": { "url": "https://tomato-ai.duckdns.org/mcp" }
+    }
+  }
+  ```
+* **Stdio Bridge (Claude Desktop / local stdio):** `python backend/mcp_server.py` with `TOMATO_GATEWAY_URL=https://tomato-ai.duckdns.org`.

@@ -18,7 +18,8 @@ dist/
 .env*.local
 
 # IDE & OS
-.vscode/
+.vscode/*
+!.vscode/mcp.json
 .idea/
 .DS_Store
 Thumbs.db

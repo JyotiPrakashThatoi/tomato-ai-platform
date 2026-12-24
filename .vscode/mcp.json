@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "tomato-ai": {
+      "type": "http",
+      "url": "https://tomato-ai.duckdns.org/mcp"
+    }
+  }
+}
