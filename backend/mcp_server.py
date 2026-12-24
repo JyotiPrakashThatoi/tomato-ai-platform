@@ -19,8 +19,9 @@ def main() -> None:
             try:
                 req = json.loads(raw)
                 resp = client.post(endpoint, json=req)
-                sys.stdout.write(resp.text + "\n")
-                sys.stdout.flush()
+                if resp.text.strip():
+                    sys.stdout.write(resp.text + "\n")
+                    sys.stdout.flush()
             except Exception as exc:
                 err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": str(exc)}}
                 sys.stdout.write(json.dumps(err) + "\n")

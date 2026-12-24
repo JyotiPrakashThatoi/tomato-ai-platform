@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.agent import run_refund_agent
@@ -916,11 +916,17 @@ def create_app(
     # Bonus: MCP Server JSON-RPC 2.0 over HTTP (/mcp)
     # ==========================================================
     @app.post("/mcp")
-    async def mcp_endpoint(request: Request) -> dict[str, Any]:
+    async def mcp_endpoint(request: Request) -> Any:
         rpc = await request.json()
         req_id = rpc.get("id")
         method = rpc.get("method")
         params = rpc.get("params") or {}
+
+        # MCP Streamable HTTP notifications (e.g. notifications/initialized) carry no id
+        if req_id is None or (isinstance(method, str) and method.startswith("notifications/")):
+            return Response(status_code=202)
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
         tools_schema = [
             {
@@ -959,7 +965,7 @@ def create_app(
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "protocolVersion": "2024-11-05",
+                    "protocolVersion": "2025-03-26",
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "tomato-ai-mcp", "version": "1.0.0"},
                 },
